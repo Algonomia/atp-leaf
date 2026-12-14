@@ -1,0 +1,35 @@
+{
+    "name": "@algonomia/atp-cmaes",
+    "version": "1.0.0",
+    "author": "Algonomia - Brice GUILLAUME",
+    "description": "CMA-ES with active covariance update on the unit cube, driven one generation at a time (ask / tell): C++ on Eigen, compiled to WebAssembly (Node and browsers). Only what the ATP optimization needs.",
+    "license": "AGPL-3.0-only",
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./index.d.ts",
+            "default": "./index.js"
+        },
+        "./package.json": "./package.json"
+    },
+    "files": [
+        "dist",
+        "index.js",
+        "index.d.ts",
+        "NOTICE"
+    ],
+    "engines": {
+        "node": ">=24"
+    },
+    "scripts": {
+        "build": "sh build-tools/build-wasm.sh",
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run"
+    },
+    "devDependencies": {
+        "@types/node": "^26.6.4",
+        "typescript": "~6.0.3",
+        "vitest": "^5.0.3"
+    }
+}

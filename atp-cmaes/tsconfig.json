@@ -1,0 +1,16 @@
+{
+    "compilerOptions": {
+        "target": "ES2025",
+        "lib": ["ES2025"],
+        "module": "NodeNext",
+        "moduleResolution": "NodeNext",
+        "strict": true,
+        "isolatedModules": true,
+        "verbatimModuleSyntax": true,
+        "rewriteRelativeImportExtensions": true,
+        "skipLibCheck": true,
+        "types": ["node"],
+        "noEmit": true
+    },
+    "include": ["test", "index.d.ts"]
+}

@@ -1,0 +1,3 @@
+dist/atp-cmaes.wasm contains code compiled from Eigen 5.0.1 (headers Eigen/Core and Eigen/Eigenvalues,
+unmodified): MPL-2.0, with parts under BSD-3-Clause and Apache-2.0. Source:
+https://gitlab.com/libeigen/eigen/-/tree/5.0.1 (fetched by build-tools/fetch-eigen.sh, SHA-256 pinned).
