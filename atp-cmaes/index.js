@@ -62,7 +62,7 @@ export class CmaesSearch {
             Array.from(heap.subarray(offset + c * this.#n, offset + (c + 1) * this.#n)));
     }
 
-    /** The values of the last generation asked, in its order (NaN counts as +Infinity). */
+    /** The values of the last generation asked, in its order (all non-finite values count as +Infinity). */
     tell(values) {
         if (values.length !== this.#lambda) {
             throw new RangeError(`${values.length} values for ${this.#lambda} candidates`);

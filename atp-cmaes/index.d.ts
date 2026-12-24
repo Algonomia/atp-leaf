@@ -26,7 +26,7 @@ export declare class CmaesSearch {
     readonly iterations: number;
     /** The next generation: lambda candidates in [0, 1]^n. */
     ask(): number[][];
-    /** The values of the generation asked, in its order (NaN counts as +Infinity). */
+    /** The values of the generation asked, in its order (all non-finite values count as +Infinity). */
     tell(values: number[]): void;
     /** The termination criterion met, or undefined to go on. */
     stopReason(): TStopReason | undefined;

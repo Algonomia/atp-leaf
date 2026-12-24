@@ -12,6 +12,7 @@ import type {MoneyType} from '../money/money-type.ts';
 import {AtpFiscalComputation, type IDataOutputWithRule} from './atp-fiscal-computation.ts';
 import {kpiComputation} from './atp-kpi-computation.ts';
 import {rechargingMethodComputation} from './atp-recharging-method-computation.ts';
+import {allocateAtZeroPbt, type TTaxShare} from './atp-tax-allocation.ts';
 import {computeTPA} from './atp-tpa-computation.ts';
 import {updateValues} from './atp-update-values.ts';
 import {updateWHT} from './atp-update-wht.ts';
@@ -90,7 +91,7 @@ export class AtpComputation {
             const {kpi, target, actualRuleApplicationModulation} = this._getKPIAndTarget(data, rule);
             if (data !== counterpart && kpi !== undefined) {
                 let tpa: MoneyType | undefined = undefined;
-                if (target) {
+                if (target !== undefined) {
                     tpa = computeTPA(data, rule, target, this._currencyChange);
                 }
                 updateValues(data, counterpart, tpa, kpi, actualRuleApplicationModulation, target, rule, this._currencyChange);
@@ -130,7 +131,8 @@ export class AtpComputation {
     private _applyTax(dataOutputWithRule: IDataOutputWithRule[]): void {
         const atpFiscalComputations = new AtpFiscalComputation(dataOutputWithRule, this._currencyChange).getATPFiscalComputations();
         atpFiscalComputations.forEach(dataTaxPayer => {
-            dataTaxPayer.from_data_output.forEach(dataOutput => {
+            let zeroPbtShares: TTaxShare[] | undefined;
+            dataTaxPayer.from_data_output.forEach((dataOutput, index) => {
                 const homogenizeMoney = this._currencyChange.homogenizeMoney(dataOutput.local_currency, {
                     delta_pbt_tp: dataTaxPayer.atp_delta_pbt,
                     delta_pbt_tp_wht_paid: dataTaxPayer.delta_pbt_wht_royalty_paid,
@@ -141,17 +143,26 @@ export class AtpComputation {
                 });
                 const converted = homogenizeMoney.convertedMoney;
                 // This entry's share of the taxpayer's PBT change.
-                const keyDeltaPBT = divide(
-                    add(converted.delta_pbt.amount, add(converted.delta_pbt_wht_paid.amount, converted.delta_pbt_wht_received.amount)),
-                    add(converted.delta_pbt_tp.amount, add(converted.delta_pbt_tp_wht_paid.amount, converted.delta_pbt_tp_wht_received.amount)),
-                );
+                const total = add(converted.delta_pbt_tp.amount, add(converted.delta_pbt_tp_wht_paid.amount, converted.delta_pbt_tp_wht_received.amount));
+                let share: TTaxShare;
+                if (total.isZero()) {
+                    zeroPbtShares ??= allocateAtZeroPbt(dataTaxPayer, this._currencyChange);
+                    share = zeroPbtShares[index];
+                } else {
+                    const key = divide(add(converted.delta_pbt.amount, add(converted.delta_pbt_wht_paid.amount, converted.delta_pbt_wht_received.amount)), total);
+                    share = {
+                        atp_delta_tax: dataTaxPayer.atp_delta_tax?.weight(key),
+                        atp_new_tlcf_n: dataTaxPayer.atp_new_tlcf_n?.weight(key),
+                        atp_taxes_losses_generated_consumed: dataTaxPayer.atp_taxes_losses_generated_consumed?.weight(key),
+                    };
+                }
                 dataOutput.atp_pbt = dataOutput.atp_pbt?.add([dataOutput.atp_tpa_adj_amount, dataOutput.delta_pbt_wht_royalty_paid, dataOutput.delta_pbt_wht_royalty_received], {currencyChange: this._currencyChange})
                     ?? dataOutput.atp_tpa_adj_amount?.add([dataOutput.delta_pbt_wht_royalty_paid, dataOutput.delta_pbt_wht_royalty_received], {currencyChange: this._currencyChange});
-                dataOutput.atp_tax_expenses = dataOutput.atp_tax_expenses?.add([dataTaxPayer.atp_delta_tax?.weight(keyDeltaPBT)], {currencyChange: this._currencyChange})
-                    ?? dataTaxPayer.atp_delta_tax?.weight(keyDeltaPBT);
-                dataOutput.atp_tax_losses_carryforward_n = dataOutput.atp_tax_losses_carryforward_n?.subtract([dataTaxPayer.atp_new_tlcf_n?.weight(keyDeltaPBT)], {currencyChange: this._currencyChange})
-                    ?? dataTaxPayer.atp_new_tlcf_n?.weight(keyDeltaPBT).invert();
-                dataOutput.atp_taxes_losses_generated_consumed = dataTaxPayer.atp_taxes_losses_generated_consumed?.weight(keyDeltaPBT);
+                dataOutput.atp_tax_expenses = dataOutput.atp_tax_expenses?.add([share.atp_delta_tax], {currencyChange: this._currencyChange})
+                    ?? share.atp_delta_tax;
+                dataOutput.atp_tax_losses_carryforward_n = dataOutput.atp_tax_losses_carryforward_n?.subtract([share.atp_new_tlcf_n], {currencyChange: this._currencyChange})
+                    ?? share.atp_new_tlcf_n?.invert();
+                dataOutput.atp_taxes_losses_generated_consumed = share.atp_taxes_losses_generated_consumed;
                 dataOutput.atp_wht_paid = dataOutput.delta_wht_royalty_paid;
             });
         });

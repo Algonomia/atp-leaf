@@ -56,7 +56,7 @@ describe('Optimizer', () => {
     it('stops when the improvement stalls', async () => {
         const result = await run(await create({seed: 2, settings: {maxIterations: 10_000, improvementThreshold: 50}}));
         expect(result.stopReason).toBe('Stopping early: improvement smaller than 50% over the last 10 iterations');
-        expect(result.iterations).toBe(11);
+        expect(result.iterations).toBe(10);
     });
 
     it('stops at the time limit', async () => {
@@ -67,7 +67,7 @@ describe('Optimizer', () => {
 
     it('stops on the search\'s own criteria', async () => {
         const result = await run(await create({settings: {maxIterations: 100_000}}));
-        expect(result.stopReason).toMatch(/^cma: (tolfun|tolfunhist|tolx|tolflatfitness)$/);
+        expect(result.stopReason).toMatch(/^cma: (tolfun|tolfunhist|tolx|tolflatfitness|tolstagnation)$/);
     });
 
     it('is reproducible with a seed', async () => {
@@ -84,6 +84,56 @@ describe('Optimizer', () => {
         optimizer.destroy();
     });
 
+    it('never promotes an invalid start or a non-finite generation', async () => {
+        const optimizer = await create({fbestRef: NaN, settings: {maxIterations: 1}});
+        optimizer.tell(optimizer.ask().map((_, i) => [NaN, Infinity, -Infinity][i % 3]));
+        expect(() => optimizer.result()).toThrow('No feasible candidate');
+        optimizer.destroy();
+    });
+
+    it.each([-100, 0])('recognizes continuing improvement from a reference of %i', async fbestRef => {
+        const optimizer = await create({fbestRef, settings: {improvementThreshold: 0.01}});
+        for (let i = 1; i <= 15; i++) {
+            optimizer.tell(optimizer.ask().map((_, j) => fbestRef - 15 * i + j));
+        }
+        expect(optimizer.result()).toMatchObject({iterations: 15, optimalValue: fbestRef - 225});
+        optimizer.destroy();
+    });
+
+    it('stalls on changes smaller than the absolute tolerance at zero', async () => {
+        const optimizer = await create({fbestRef: 0, settings: {improvementThreshold: 0.01}});
+        for (let i = 1; i <= 10; i++) {
+            optimizer.tell(optimizer.ask().map((_, j) => j - 1e-14 * i));
+        }
+        expect(optimizer.stopReason).toContain('improvement smaller');
+        optimizer.destroy();
+    });
+
+    it('searches only movable coordinates and restores fixed and single-grid values', async () => {
+        const optimizer = await Optimizer.create([0.0201, 0, 0.0003], [0.02004, -0.02, 0.0003], [0.02014, 0.02, 0.0003],
+            {settings: SETTINGS, fbestRef: Infinity, seed: 42});
+        const batch = optimizer.ask();
+        for (const [a, b, c] of batch) {
+            expect(a).toBe(0.0201);
+            expect(Math.abs(b)).toBeLessThanOrEqual(0.02);
+            expect(c).toBe(0.0003);
+        }
+        optimizer.tell(batch.map(objective));
+        const result = optimizer.result();
+        expect(objective(result.optimalValues)).toBe(result.optimalValue);
+        optimizer.destroy();
+    });
+
+    it('returns a fixed feasible start without running the solver', async () => {
+        const optimizer = await Optimizer.create(X0, X0, X0, {settings: SETTINGS, fbestRef: 4});
+        expect(optimizer.result()).toMatchObject({optimalValues: X0, optimalValue: 4, iterations: 0, evaluations: 0});
+        optimizer.destroy();
+    });
+
+    it.each([[0.5, 0.1], [0.02001, 0.02009], [NaN, 1]])('rejects unusable bounds [%s, %s]', async (lo, hi) => {
+        await expect(Optimizer.create([lo], [lo], [hi], {settings: SETTINGS, fbestRef: 4})).rejects.toThrow(RangeError);
+    });
+
     it('rejects tell() without ask() and a starting point of the wrong size', async () => {
         const optimizer = await create();
         expect(() => optimizer.tell([1])).toThrow('tell() without ask()');
@@ -93,6 +143,17 @@ describe('Optimizer', () => {
 });
 
 describe('resume', () => {
+    it('carries forward a better start on resume even if every generation was worse', async () => {
+        const first = await create({fbestRef: 1});
+        first.tell(first.ask().map(() => 4));
+        const saved = first.state();
+        first.destroy();
+        const resumed = await Optimizer.create(LOWER, LOWER, UPPER, {state: saved, settings: SETTINGS, fbestRef: 2});
+        resumed.tell(resumed.ask().map(() => 3));
+        expect(resumed.result()).toMatchObject({optimalValues: X0, optimalValue: 1, iterations: 2});
+        resumed.destroy();
+    });
+
     it('continues the search exactly', async () => {
         const whole = await create({settings: {maxIterations: 20}});
         const generations: number[][][] = [];

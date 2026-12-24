@@ -67,7 +67,7 @@ public:
 
     // lambda candidates in [0, 1]^n, one per column.
     const Mat &ask();
-    // Their values, in their order; NaN counts as +infinity.
+    // Their values, in their order; all non-finite values count as +infinity.
     void tell(const double *values);
     Stop stop() const;
     // The best candidate told so far (in [0, 1]^n) and its value (+infinity before any finite value).
@@ -91,7 +91,7 @@ private:
     double _cc = 0, _cs = 0, _c1 = 0, _cmu = 0, _damps = 0, _chi_n = 0;
     long long _eigen_gap = 1;
     int _history_length = 0;
-    int _flat_rank = 0;
+    int _expansion_rank = 0;
 
     // State.
     Vec _mean; // unbounded (genotype)

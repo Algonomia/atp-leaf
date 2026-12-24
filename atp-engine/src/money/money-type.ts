@@ -27,7 +27,7 @@ export class MoneyType {
 
     /**
      * Reads `key` from an input object: a number (or numeric string) gives a MoneyType without currency,
-     * an object with an `amount` gives one with `String(currency)`.
+     * an object with an `amount` uses its currency when supplied.
      */
     static moneyTypeParser(key: string, jsonObject: Record<string, unknown>): MoneyType | undefined {
         const value = jsonObject[key];
@@ -38,7 +38,7 @@ export class MoneyType {
             return new MoneyType(bignumberOf(value));
         }
         if (isMoneyLike(value)) {
-            return new MoneyType(bignumberOf(value.amount), String(value.currency));
+            return new MoneyType(bignumberOf(value.amount), value.currency == null ? undefined : String(value.currency));
         }
         throw new Error(`Wrong type for key "${key}", should be: MoneyType or number`);
     }
@@ -67,7 +67,7 @@ export class MoneyType {
         return new MoneyType(prod(coefficient, this.amount), this.currency);
     }
 
-    // The first operand keeps this.amount as is (unconverted); the others are homogenized.
+    // All operands must share the output currency, including the running taxpayer total.
     private _modify(operation: (x: BigNumber, y: BigNumber) => BigNumber, currencyChange: CurrencyChange,
                     targetCurrency: TCurrency, ...money: (MoneyType | undefined)[]): MoneyType {
         const inputs: Record<string, MoneyType | undefined> = {};
@@ -75,7 +75,7 @@ export class MoneyType {
             inputs[index] = m;
         });
         const homogenized = currencyChange.homogenizeMoney(targetCurrency ?? this.currency, inputs);
-        let amount = bignumberOf(this.amount);
+        let amount = bignumberOf(homogenized.convertedMoney[0].amount);
         Object.keys(homogenized.convertedMoney).slice(1).forEach(key => {
             amount = operation(amount, homogenized.convertedMoney[key].amount);
         });

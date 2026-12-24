@@ -1,6 +1,7 @@
 import {availableParallelism} from 'node:os';
 import {Worker} from 'node:worker_threads';
 import type {IAtpInput} from '../compute.ts';
+import type {IScoringOptions} from './evaluate.ts';
 import type {IWorkerTask, TWorkerReply} from './worker.ts';
 
 export const DEFAULT_WORKERS = 8;
@@ -26,7 +27,7 @@ export class EvaluationPool {
     private _failure: Error | undefined;
 
     /** worker: the worker module (by default worker.ts), which answers each IWorkerTask with a TWorkerReply. */
-    constructor(input: IAtpInput, size = DEFAULT_WORKERS, worker?: URL) {
+    constructor(input: IAtpInput & IScoringOptions, size = DEFAULT_WORKERS, worker?: URL) {
         const count = Math.max(1, Math.min(size, availableParallelism()));
         const {url, execArgv} = workerUrl(worker);
         for (let i = 0; i < count; i++) {

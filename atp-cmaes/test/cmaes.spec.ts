@@ -41,6 +41,7 @@ async function minimize(f: TFunction, n: number, options: {seed?: number; genera
 
 describe('convergence', () => {
     it.each([
+        ['sphere', sphere, 1, 1e-12],
         ['sphere', sphere, 10, 1e-12],
         ['ellipsoid (condition 1e6)', ellipsoid, 10, 1e-10],
         ['rosenbrock', rosenbrock, 10, 1e-10],
@@ -117,6 +118,24 @@ describe('reproducibility and independence', () => {
         expect(() => search.state()).toThrow('between ask() and tell()');
         search.destroy();
     });
+
+    it('rejects legacy checkpoints, inconsistent counters and damaged winners', async () => {
+        const search = await createCmaesSearch({x0: [0.5], sigma0: 0.1, seed: 1});
+        search.tell(search.ask().map(sphere(1)));
+        for (const [index, value] of [
+            [1, 1], // old plateau and score semantics
+            [6, 2], // more generations than the recorded histories
+            [8, 0], // evaluations missing
+            [10, -Infinity], // non-finite winner
+            [10, -1], // better than any evaluation in the history
+            [12, 1.1], // winner outside the unit cube
+        ]) {
+            const state = search.state();
+            state[index] = value;
+            await expect(createCmaesSearch({state})).rejects.toThrow('Not a search state');
+        }
+        search.destroy();
+    });
 });
 
 describe('bounds and values', () => {
@@ -166,13 +185,60 @@ describe('bounds and values', () => {
         expect(search.best().value).toBe(Infinity);
         search.destroy();
     });
+
+    it('can recover after resuming an infeasible population with one free coordinate', async () => {
+        const search = await createCmaesSearch({x0: [0.5], sigma0: 0.1, seed: 2});
+        for (let g = 0; g < 3; g++) {
+            search.ask();
+            search.tell([NaN, Infinity, -Infinity, NaN]);
+            expect(search.stopReason()).toBeUndefined();
+            expect(search.best().value).toBe(Infinity);
+        }
+        const resumed = await createCmaesSearch({state: search.state()});
+        const candidates = resumed.ask();
+        expect(candidates).toEqual(search.ask());
+        resumed.tell([-Infinity, NaN, 5, Infinity]);
+        expect(resumed.best()).toEqual({x: candidates[2], value: 5});
+        resumed.destroy();
+        search.destroy();
+    });
 });
 
 describe('termination', () => {
-    it('stops on a flat function', async () => {
+    it('keeps exploring when just the best two of seven tie', async () => {
+        const search = await createCmaesSearch({x0: [0.5, 0.5, 0.5], sigma0: 0.1, seed: 4});
+        for (let g = 0; g < 12; g++) {
+            search.ask();
+            search.tell([4, 1, 6, 3, 5, 1, 2]);
+            expect(search.stopReason()).toBeUndefined();
+        }
+        search.ask();
+        search.tell([4, 1, 6, 3, 5, 0, 2]);
+        expect(search.best().value).toBe(0);
+        search.destroy();
+    });
+
+    it('resets the plateau on progress and preserves its length across resume', async () => {
+        const search = await createCmaesSearch({x0: [0.5, 0.5, 0.5], sigma0: 0.1, seed: 4});
+        // Six of seven tie, but the tied score keeps falling until the last nine generations.
+        for (let g = 0; g < 21; g++) {
+            const best = Math.max(0, 11 - g);
+            search.ask();
+            search.tell([best, best, best, 20, best, best, best]);
+            expect(search.stopReason()).toBeUndefined();
+        }
+        const resumed = await createCmaesSearch({state: search.state()});
+        expect(resumed.ask()).toEqual(search.ask());
+        resumed.tell([0, 0, 0, 20, 0, 0, 0]);
+        expect(resumed.stopReason()).toBe('tolflatfitness');
+        resumed.destroy();
+        search.destroy();
+    });
+
+    it('stops after ten generations without improvement on a flat function', async () => {
         const {search, history} = await minimize(() => 42, 8, {seed: 1});
         expect(search.stopReason()).toBe('tolflatfitness');
-        expect(history.length).toBeLessThan(5);
+        expect(history).toHaveLength(11);
         search.destroy();
     });
 

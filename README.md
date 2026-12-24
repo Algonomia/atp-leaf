@@ -43,7 +43,7 @@ npm ci
 npm run typecheck
 npm run build
 npm test              # specs: the optimizer and the optimization end to end
-npm run test:golden   # parity gate: every output identical to the reference recorded before the migration
+npm run test:golden   # pre-migration references with explicit corrections and target mapping checks
 ```
 
 ```ts
@@ -54,33 +54,64 @@ const {dataWithRules, dataOutput} = computeAtp({data, rules, exchangeRates});
 
 // Targets between each rule's quartiles that minimize the total tax expense. Seeded runs are reproducible;
 // pass the returned state (bytes) as resumeState to continue a search exactly.
-const optimization = await optimizeAtp({data, rules, exchangeRates, maxTime: 10, seed: 1});
+const optimization = await optimizeAtp({data, rules, exchangeRates, reportingCurrency: "EUR", maxTime: 10, seed: 1});
 // Each rule with both quartiles is optimized: three targets (below, in, above) between its quartiles.
 // A missing target starts at the middle of the quartiles; rules without quartiles keep their targets.
 optimization.optimalValues;        // the targets, rule by rule (below, in, above)
 optimization.optimalTaxExpense;
+optimization.initialTaxExpense;   // computation with the original rules, before filling any missing targets
+optimization.summary.reporting_currency;
 
 // The computation with the optimal targets, as atp_optimal_* fields of the baseline output.
 const combined = await optimizeAndCombine({data, rules, exchangeRates});
 ```
 
-Each call converts currencies with its own `exchangeRates`: there is no shared state, so computations and optimizations can run concurrently.
+### Comparing tax totals
 
-The search stops after `maxTime` seconds, after `maxIterations` generations (at least 1, after the evaluation of the
-4 starting points: the rules' targets, every lower bound, every upper bound, their middle), when the best value has
-improved by less than `improvementThreshold` percent over the last 10 generations, or on CMA-ES's own criteria
-(`cma: tolfun`, `cma: tolx`...). The search learns from the candidates at full precision; the targets evaluated are
-their copies rounded to 4 decimals. Each search has its own random generator, so concurrent searches do not disturb
-each other.
+Each run compares the original rules and all candidates in the same currency. Set `reportingCurrency` explicitly
+when possible. Otherwise the engine uses the common `currency_out` of the exchange rates, then the alphabetically
+first local currency, then the first currency code among the input amounts. Without any currency code, the summary
+reports `null` and assumes a single common unit. Amounts without a currency use the entity's local currency when
+available and the reporting unit otherwise. An exchange rate gives input units per output unit. For example,
+`{currency_in: "JPY", currency_out: "EUR", rate: 160}` converts JPY 100 to EUR 0.625. Each call uses its own rates.
 
-The search alone, for another objective:
+The score includes each output row once, including rows without a taxpayer. Missing optional tax inputs are allowed.
+A non-finite amount or an ambiguous tax allocation disqualifies a candidate. An invalid baseline, missing exchange
+rate or search without a feasible result fails explicitly. Missing original targets appear as `null` in
+`summary.initial_values`. The search can only return feasible targets, so an original rule outside the bounds
+or missing a target may cost less than the best feasible result.
+
+At zero net TPA, the fiscal calculation uses the taxpayer rate for any loss adjustment. When the net change
+including withholding adjustments is zero, the engine attributes tax and withholding directly to originating
+rows and shares usable credit in proportion to positive claims. It preserves period losses separately from
+changes in closing balances. It raises `TaxAllocationError` if a group residual cannot be allocated or the
+fallback requires a single rate and the rules disagree. For ordinary pro-rata calculations conflicting rates
+produce a warning and the last defined rate applies. Supply one consistent rate per taxpayer.
+
+### Search behaviour
+
+The four starting points are the supplied targets (midpoint for missing targets), both bounds and their midpoint.
+Each start and trial is rounded to a feasible four-decimal value. A coordinate with one feasible value is fixed.
+Reversed intervals or intervals with no grid point are rejected. When all targets are fixed the result needs
+zero generations. The winner includes the best starting point and any better point from a resumed search.
+Checkpoints from a different input or scoring version start a fresh search.
+
+The search stops after `maxTime` seconds, `maxIterations` generations (at least one, excluding starts), ten
+generations without more than `improvementThreshold` percent improvement, or a CMA-ES stopping criterion.
+The threshold uses the magnitude of the reference value and an absolute tolerance of 1e-12 at zero.
+A negative threshold disables that test. The solver learns from unrounded candidates. Ties among a few
+leaders can expand the step size, while the flat-fitness stop requires ten successive non-improving generations
+with ties through the 75th percentile.
+
+The search can also minimise a different objective.
 
 ```ts
-import {Optimizer, problemFromRules} from "@algonomia/atp-engine";
+import {Optimizer, problemFromRules, startingCandidates} from "@algonomia/atp-engine";
 
 const problem = problemFromRules(rules);
-const optimizer = await Optimizer.create(problem.initialGuess, problem.lowerBounds, problem.upperBounds,
-    {fbestRef: objective(problem.initialGuess), settings: {maxTime: 60, maxIterations: 1000, improvementThreshold: 0.01}, seed: 1});
+const {initial} = startingCandidates(problem);
+const optimizer = await Optimizer.create(initial, problem.lowerBounds, problem.upperBounds,
+    {fbestRef: objective(initial), settings: {maxTime: 60, maxIterations: 1000, improvementThreshold: 0.01}, seed: 1});
 while (optimizer.stopReason === undefined) {
     optimizer.tell(optimizer.ask().map(objective));   // targets in, values in the same order
 }

@@ -20,12 +20,12 @@ constexpr double TOL_FUN_HIST = 1e-12;
 constexpr double TOL_X = 1e-11;
 constexpr double TOL_UP_SIGMA = 1e20;
 constexpr double MAX_CONDITION = 1e14;
-constexpr int FLAT_GENERATIONS = 1; // tolerated in a row
+constexpr int FLAT_GENERATIONS = 10; // consecutive broad ties without a new best
 constexpr std::size_t STAGNATION_MAX = 20000;
 
 // State layout version (state() / Cmaes(state)).
 constexpr double STATE_MAGIC = 0x41544d43; // "ATMC"
-constexpr double STATE_VERSION = 1;
+constexpr double STATE_VERSION = 2; // v1 counted partial ties and could retain a non-finite winner
 
 std::uint64_t splitmix64(std::uint64_t &x) {
     std::uint64_t z = (x += 0x9e3779b97f4a7c15ULL);
@@ -100,6 +100,9 @@ public:
         return low | (high << 32);
     }
     void get(Mat &values, long rows, long cols) {
+        if (static_cast<std::size_t>(rows) > (_data.size() - _at) / cols) {
+            throw std::invalid_argument("truncated matrix");
+        }
         values.resize(rows, cols);
         for (long i = 0; i < values.size(); i++) {
             values.data()[i] = get();
@@ -270,7 +273,7 @@ void Cmaes::set_parameters() {
     // Eigendecomposition every max(1, 1 / (10 n (c1 + cmu))) generations.
     _eigen_gap = std::max(1LL, static_cast<long long>(std::floor(1 / (10 * n * (_c1 + _cmu)))));
     _history_length = 10 + static_cast<int>(std::ceil(30 * n / lambda));
-    _flat_rank = static_cast<int>(std::ceil(0.1 + lambda / 4.0)) - 1;
+    _expansion_rank = static_cast<int>(std::ceil(0.1 + lambda / 4.0)) - 1;
 }
 
 const Mat &Cmaes::ask() {
@@ -299,7 +302,7 @@ void Cmaes::tell(const double *told) {
     _pending = false;
     std::vector<double> values(told, told + _lambda);
     for (double &value : values) {
-        if (std::isnan(value)) {
+        if (!std::isfinite(value)) {
             value = INF;
         }
     }
@@ -308,7 +311,8 @@ void Cmaes::tell(const double *told) {
     std::stable_sort(order.begin(), order.end(), [&values](int a, int b) { return values[a] < values[b]; });
 
     const double generation_best = values[order[0]];
-    if (generation_best < _best_value) {
+    const bool improved = generation_best < _best_value;
+    if (improved) {
         _best_value = generation_best;
         _best_x = _candidates.col(order[0]);
     }
@@ -345,13 +349,13 @@ void Cmaes::tell(const double *told) {
 
     _sigma *= std::exp(std::min(1.0, (_cs / _damps) * (ps_norm / _chi_n - 1)));
 
-    // Flat fitness: the best and the ceil(0.1 + lambda / 4)-th values are equal; the step size grows.
-    if (values[order[0]] == values[order[_flat_rank]]) {
+    // Rounding can tie a few leaders. Expand the step to explore other grid points, but
+    // count a plateau only when the tie extends to the 75th percentile and progress stalls.
+    if (generation_best == values[order[_expansion_rank]]) {
         _sigma *= std::exp(0.2 + _cs / _damps);
-        _flat_generations++;
-    } else {
-        _flat_generations = 0;
     }
+    const bool broad_tie = generation_best == values[order[3 * _lambda / 4]];
+    _flat_generations = !improved && broad_tie ? _flat_generations + 1 : 0;
 
     _generation++;
     _evaluations += _lambda;
@@ -422,7 +426,7 @@ Stop Cmaes::stop() const {
             return Stop::NOEFFECTCOORD;
         }
     }
-    if (_flat_generations > FLAT_GENERATIONS) {
+    if (_flat_generations >= FLAT_GENERATIONS) {
         return Stop::TOLFLATFITNESS;
     }
     // Stagnation: over the last 20% of the generations (at least 120 + 30 n / lambda), the median of the
@@ -512,7 +516,48 @@ Cmaes::Cmaes(const std::vector<double> &state) : _n(0), _lambda(0), _best_value(
     _best_history = in.get_list(static_cast<std::size_t>(_history_length));
     _stagnation_best = in.get_list(STAGNATION_MAX);
     _stagnation_median = in.get_list(STAGNATION_MAX);
-    if (!in.done() || !(_sigma > 0) || !(_sigma0 > 0) || _stagnation_best.size() != _stagnation_median.size()) {
+
+    const auto require_valid = [](bool valid) {
+        if (!valid) {
+            throw std::invalid_argument("invalid state");
+        }
+    };
+    require_valid(in.done());
+
+    const auto is_valid_sigma = [](double sigma) { return sigma > 0 && std::isfinite(sigma); };
+    require_valid(is_valid_sigma(_sigma) && is_valid_sigma(_sigma0));
+
+    const bool consistent_counters = _evaluations == _generation * _lambda && _flat_generations <= _generation;
+    require_valid(consistent_counters);
+
+    // stop() reads both histories whenever a generation has been evaluated.
+    const auto history_size = [this](long long limit) { return static_cast<std::size_t>(std::min(_generation, limit)); };
+    const bool complete_history = _best_history.size() == history_size(_history_length) &&
+                                  _stagnation_best.size() == history_size(STAGNATION_MAX) &&
+                                  _stagnation_best.size() == _stagnation_median.size();
+    require_valid(complete_history && _last_range >= 0);
+
+    const bool finite_mean_and_paths = _mean.allFinite() && _pc.allFinite() && _ps.allFinite();
+    require_valid(finite_mean_and_paths);
+    const bool valid_covariance = _c.allFinite() && _b.allFinite() && _d.allFinite() && _d.minCoeff() > 0;
+    require_valid(valid_covariance);
+
+    const bool valid_random_state = std::isfinite(_random.spare) &&
+                                    (_random.s[0] | _random.s[1] | _random.s[2] | _random.s[3]);
+    require_valid(valid_random_state);
+
+    if (_generation > 0) {
+        const double recent_best = *std::min_element(_stagnation_best.begin(), _stagnation_best.end());
+        if (_best_value > recent_best || (_generation <= static_cast<long long>(STAGNATION_MAX) && _best_value != recent_best)) {
+            throw std::invalid_argument("invalid state");
+        }
+    }
+    if (_best_value == INF) {
+        if (!_best_x.array().isNaN().all()) {
+            throw std::invalid_argument("invalid state");
+        }
+    } else if (_generation == 0 || !std::isfinite(_best_value) || !_best_x.allFinite() ||
+               _best_x.minCoeff() < 0 || _best_x.maxCoeff() > 1) {
         throw std::invalid_argument("invalid state");
     }
 }

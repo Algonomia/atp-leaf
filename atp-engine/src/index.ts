@@ -1,5 +1,6 @@
 // @algonomia/atp-engine: ATP (transfer-pricing adjustment) computation and benchmark-target optimization.
 export {AtpComputation} from './controller/atp-computation.ts';
+export {TaxAllocationError} from './controller/atp-fiscal-computation.ts';
 export {dataParser} from './controller/parsers/data-parser.ts';
 export {rulesParser} from './controller/parsers/rules-parser.ts';
 export {bestRuleAffectation, bestRuleResolution, getCounterpart, rulesAffectation, type TDataWithCompatibleRules} from './controller/rules-affectation.ts';
@@ -10,7 +11,7 @@ export {exchangesRatesParser, type IExchangesRates} from './money/exchanges-rate
 export {MoneyType, type IMoneyJson, type IMoneyOptions, type TCurrency} from './money/money-type.ts';
 export {getValueFromKeyIfTypeCompatible, getValueFromKeyIfTypeCompatibleMandatory} from './parsing/parsing.ts';
 export {buildOptimizationCombination, type IDataOutputCombined, type IOptimizationCombination} from './optimization/combination.ts';
-export {evaluateTargets, sumTaxExpenses} from './optimization/evaluate.ts';
+export {evaluateTargets, sumTaxExpenses, SCORING_VERSION, type IScoringOptions} from './optimization/evaluate.ts';
 export {
     optimizeAndCombine,
     optimizeAtp,

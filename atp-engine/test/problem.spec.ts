@@ -3,8 +3,8 @@
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import {describe, expect, it} from 'vitest';
-import {scale, toTargets} from '../src/optimization/optimizer.ts';
-import {problemFromRules, selectStart} from '../src/optimization/problem.ts';
+import {expand, scale} from '../src/optimization/bounds.ts';
+import {problemFromRules, selectStart, startingCandidates} from '../src/optimization/problem.ts';
 import {isOptimizedRule as isOptimized} from '../src/optimization/targets.ts';
 
 type TRule = Record<string, unknown>;
@@ -51,11 +51,11 @@ describe.each(valid)('%s', name => {
         const lower = extract.lower_bounds as number[];
         const upper = extract.upper_bounds as number[];
         for (const {scaled, unscaled_rounded: expected} of unscale) {
-            expect(toTargets(scaled, lower, upper)).toEqual(expected);
+            expect(expand(scaled.filter((_, i) => lower[i] !== upper[i]), lower, upper)).toEqual(expected);
         }
         if (Array.isArray(scaleInitial)) {
-            // NaN (equal quartiles) recorded as null.
-            expect(scale(extract.initial_guess as number[], lower, upper).map(x => (Number.isNaN(x) ? null : x))).toEqual(scaleInitial);
+            // The former optimizer divided by zero for fixed coordinates (null in the capture).
+            expect(scale(extract.initial_guess as number[], lower, upper)).toEqual(scaleInitial.map(v => v ?? 0));
         }
     });
 });
@@ -68,5 +68,19 @@ it('selects the start as the former optimizer', () => {
     for (const [values, expected] of Object.entries(selections)) {
         const [initial, lower, upper, mean] = values.slice(1, -1).split(',').map(Number);
         expect(selectStart({initial, lower, upper, mean})).toBe(expected);
+    }
+});
+
+it('ignores all non-finite starts, with midpoint as a seed if none is eligible', () => {
+    expect(selectStart({lower: NaN, upper: -Infinity, mean: Infinity, initial: 9})).toBe('initial');
+    expect(selectStart({lower: NaN, upper: -Infinity, mean: Infinity, initial: Infinity})).toBe('mean');
+});
+
+it('projects every start onto the feasible grid, including a target outside the quartiles', () => {
+    const problem = problemFromRules([{
+        atp_benchmark_first_quartil: 0.02004, atp_benchmark_third_quartil: 0.02014, atp_benchmark_target_below: -1,
+    }]);
+    for (const point of Object.values(startingCandidates(problem))) {
+        expect(point).toEqual([0.0201, 0.0201, 0.0201]);
     }
 });
